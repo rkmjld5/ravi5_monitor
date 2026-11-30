@@ -1,38 +1,35 @@
 <?php
 /*
 =========================================================
-RAVI4 PATIENT MONITORING SYSTEM
+RAVI5 PATIENT MONITORING SYSTEM
 File: patient_access.php
 
 PURPOSE:
-1. Check whether the patient has logged in.
-2. Check Ravi4 patient session information.
-3. Confirm that the patient has an enabled device assignment.
-4. Check device assignment start and expiry dates.
-5. Stop access if the assignment is disabled or expired.
+1. Verify Ravi5 patient login.
+2. Read the exact patient ID and device ID from session.
+3. Verify that exact patient-device assignment.
+4. Check assignment enabled status and validity dates.
 
 IMPORTANT:
-This file belongs to Ravi4 only.
-It does not modify patient records or device assignments.
+RAVI5 ONLY.
+Do not change Ravi4 files.
 =========================================================
 */
 
-
 // -------------------------------------------------------
-// 1. LOAD RAVI4 DATABASE CONNECTION AND SESSION
+// 1. LOAD RAVI5 CONFIGURATION AND SESSION
 // -------------------------------------------------------
 
 require_once __DIR__ . "/config.php";
 
+date_default_timezone_set("Asia/Kolkata");
 
 // -------------------------------------------------------
-// 2. CHECK PATIENT LOGIN
+// 2. CHECK PATIENT LOGIN SESSION
 // -------------------------------------------------------
-
-// These are the session names created by Ravi4 login.php.
 
 if (
-    empty($_SESSION["ravi4_patient_logged_in"]) ||
+    !isset($_SESSION["ravi4_patient_logged_in"]) ||
     $_SESSION["ravi4_patient_logged_in"] !== true ||
     empty($_SESSION["ravi4_patient_id"]) ||
     empty($_SESSION["ravi4_patient_name"]) ||
@@ -42,28 +39,26 @@ if (
     exit;
 }
 
-
 // -------------------------------------------------------
-// 3. GET PATIENT DETAILS FROM RAVI4 SESSION
-// -------------------------------------------------------
-
-$patient_id = trim($_SESSION["ravi4_patient_id"]);
-
-$patient_name = trim($_SESSION["ravi4_patient_name"]);
-
-$device_id = trim($_SESSION["ravi4_device_id"]);
-
-
-// -------------------------------------------------------
-// 4. CHECK DEVICE ASSIGNMENT
+// 3. GET EXACT PATIENT INFORMATION FROM SESSION
 // -------------------------------------------------------
 
-// The actual assignment date columns used by the existing
-// Ravi2 application are:
-// start_date_time
-// end_date_time
-//
-// We only read the assignment. Nothing is modified.
+$patient_id   = trim((string)$_SESSION["ravi4_patient_id"]);
+$patient_name = trim((string)$_SESSION["ravi4_patient_name"]);
+$device_id    = trim((string)$_SESSION["ravi4_device_id"]);
+
+// -------------------------------------------------------
+// 4. VERIFY DATABASE CONNECTION
+// -------------------------------------------------------
+
+if (!isset($db) || !($db instanceof mysqli)) {
+    error_log("Ravi5 patient_access: Database connection unavailable.");
+    die("Database connection is unavailable.");
+}
+
+// -------------------------------------------------------
+// 5. VERIFY EXACT PATIENT + DEVICE ASSIGNMENT
+// -------------------------------------------------------
 
 $sql = "
     SELECT
@@ -81,131 +76,91 @@ $sql = "
 $stmt = $db->prepare($sql);
 
 if (!$stmt) {
-
-    error_log(
-        "Ravi4 patient access prepare error: " . $db->error
-    );
-
-    die("Unable to verify patient access. Please try again later.");
+    error_log("Ravi5 patient_access prepare error: " . $db->error);
+    die("Unable to verify patient access.");
 }
 
 $stmt->bind_param("ss", $patient_id, $device_id);
 
 if (!$stmt->execute()) {
-
-    error_log(
-        "Ravi4 patient access execution error: " . $stmt->error
-    );
-
+    error_log("Ravi5 patient_access execute error: " . $stmt->error);
     $stmt->close();
-
-    die("Unable to verify patient access. Please try again later.");
+    die("Unable to verify patient access.");
 }
 
 $result = $stmt->get_result();
-
 $assignment = $result->fetch_assoc();
-
 $stmt->close();
 
-
 // -------------------------------------------------------
-// 5. FUNCTION TO STOP PATIENT ACCESS
+// 6. STOP ACCESS IF ASSIGNMENT IS INVALID
 // -------------------------------------------------------
 
-function ravi4_stop_patient_access($reason)
+function ravi5_stop_patient_access($reason)
 {
-    error_log("Ravi4 patient access stopped: " . $reason);
+    error_log("Ravi5 patient access stopped: " . $reason);
 
-    // Clear the current Ravi4 login session.
     $_SESSION = [];
 
-    session_destroy();
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_destroy();
+    }
 
     header("Location: login.php?error=" . urlencode($reason));
-
     exit;
 }
 
-
-// -------------------------------------------------------
-// 6. CHECK WHETHER ASSIGNMENT EXISTS
-// -------------------------------------------------------
-
 if (!$assignment) {
-
-    ravi4_stop_patient_access("assignment");
+    ravi5_stop_patient_access("assignment");
 }
 
-
 // -------------------------------------------------------
-// 7. CHECK WHETHER DEVICE IS ENABLED
+// 7. CHECK ASSIGNMENT ENABLED STATUS
 // -------------------------------------------------------
 
 if ((int)$assignment["enabled"] !== 1) {
-
-    ravi4_stop_patient_access("disabled");
+    ravi5_stop_patient_access("disabled");
 }
 
-
 // -------------------------------------------------------
-// 8. CHECK DEVICE ASSIGNMENT START AND EXPIRY DATES
+// 8. CHECK ASSIGNMENT START AND END DATES
 // -------------------------------------------------------
 
-date_default_timezone_set("Asia/Kolkata");
-
-$indiaTimezone = new DateTimeZone("Asia/Kolkata");
-
-$now = new DateTime("now", $indiaTimezone);
-
-
-// Check assignment start date.
+$timezone = new DateTimeZone("Asia/Kolkata");
+$now = new DateTime("now", $timezone);
 
 if (!empty($assignment["start_date_time"])) {
 
     $validFrom = new DateTime(
         $assignment["start_date_time"],
-        $indiaTimezone
+        $timezone
     );
 
     if ($now < $validFrom) {
-
-        ravi4_stop_patient_access("notstarted");
+        ravi5_stop_patient_access("notstarted");
     }
 }
-
-
-// Check assignment expiry date.
 
 if (!empty($assignment["end_date_time"])) {
 
     $validUntil = new DateTime(
         $assignment["end_date_time"],
-        $indiaTimezone
+        $timezone
     );
 
     if ($now > $validUntil) {
-
-        ravi4_stop_patient_access("expired");
+        ravi5_stop_patient_access("expired");
     }
 }
-
 
 // -------------------------------------------------------
 // 9. PATIENT ACCESS APPROVED
 // -------------------------------------------------------
 
-// The following variables are now available to the
-// patient dashboard and report pages:
+// These variables are available to Ravi5 pages:
 //
 // $patient_id
 // $patient_name
 // $device_id
-//
-// Access is allowed only for the assigned device.
 
-
-// -------------------------------------------------------
-// END OF RAVI4 patient_access.php
-// -------------------------------------------------------
 ?>
