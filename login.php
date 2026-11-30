@@ -9,15 +9,15 @@ PURPOSE:
 2. Reject administrator accounts.
 3. Verify password_hash.
 4. Check account enabled status and validity dates.
-5. Obtain patient_id from the exact web_users username.
+5. Obtain patient_id from exact web_users username.
 6. Verify exact patient_id + device_id assignment.
-7. Create the patient session expected by patient_access.php.
+7. Create patient session expected by patient_access.php.
+8. Provide a link to new patient registration.
 
-IMPORTANT:
-- This file is for Ravi5 only.
-- Ravi4 administration files are not changed.
-- Uses MySQLi.
-- Does not modify database tables or passwords.
+Pending accounts:
+- web_users.enabled = 0
+- patient_devices.enabled = 0
+- Ravi4 administrator must enable both.
 =========================================================
 */
 
@@ -30,7 +30,6 @@ if (!isset($db) || !($db instanceof mysqli)) {
 
 date_default_timezone_set("Asia/Kolkata");
 
-// Already logged in?
 if (
     !empty($_SESSION["ravi4_patient_logged_in"]) &&
     $_SESSION["ravi4_patient_logged_in"] === true &&
@@ -55,12 +54,6 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
     } else {
 
-        /*
-         * IMPORTANT:
-         * Find the exact account by username.
-         * patient_id is read directly from web_users.
-         * Never identify a patient by device_id alone.
-         */
         $sql = "
             SELECT
                 username,
@@ -116,7 +109,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
             } elseif ((int)$login_enabled !== 1) {
 
-                $error_message = "Your account is disabled. Please contact the administrator.";
+                $error_message =
+                    "Your account is pending approval or has been disabled. Please contact the administrator.";
 
             } elseif (empty($account_patient_id)) {
 
@@ -128,17 +122,20 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
             } else {
 
-                /*
-                 * Check account validity dates in PHP.
-                 * Empty database dates mean no limit.
-                 */
-                $now = new DateTime("now", new DateTimeZone("Asia/Kolkata"));
+                $now = new DateTime(
+                    "now",
+                    new DateTimeZone("Asia/Kolkata")
+                );
 
                 $login_date_valid = true;
 
                 if ($valid_from !== null && trim((string)$valid_from) !== "") {
                     try {
-                        $from = new DateTime((string)$valid_from, new DateTimeZone("Asia/Kolkata"));
+                        $from = new DateTime(
+                            (string)$valid_from,
+                            new DateTimeZone("Asia/Kolkata")
+                        );
+
                         if ($now < $from) {
                             $login_date_valid = false;
                         }
@@ -149,7 +146,11 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
                 if ($valid_until !== null && trim((string)$valid_until) !== "") {
                     try {
-                        $until = new DateTime((string)$valid_until, new DateTimeZone("Asia/Kolkata"));
+                        $until = new DateTime(
+                            (string)$valid_until,
+                            new DateTimeZone("Asia/Kolkata")
+                        );
+
                         if ($now > $until) {
                             $login_date_valid = false;
                         }
@@ -160,18 +161,14 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
                 if (!$login_date_valid) {
 
-                    $error_message = "Your login validity period is not currently valid.";
+                    $error_message =
+                        "Your login validity period is not currently valid.";
 
                 } else {
 
                     /*
-                     * Verify the exact patient AND device assignment.
-                     *
-                     * Example:
-                     * ravimahajan4 -> P1004 -> ESP32-01
-                     *
-                     * This query cannot select P1001 merely because
-                     * P1001 shares ESP32-01.
+                     * Verify exact patient AND device assignment.
+                     * Multiple patients may share one controller.
                      */
                     $patient_sql = "
                         SELECT
@@ -199,7 +196,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                     if (!$patient_stmt) {
 
                         error_log("Ravi5 assignment prepare error: " . $db->error);
-                        $error_message = "Unable to verify your patient/device assignment.";
+                        $error_message =
+                            "Unable to verify your patient/device assignment.";
 
                     } else {
 
@@ -222,15 +220,10 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                         if (!$patient_found) {
 
                             $error_message =
-                                "Your patient/device assignment is disabled, expired, or invalid. Please contact the administrator.";
+                                "Your patient/device assignment is pending approval, disabled, expired, or invalid. Please contact the administrator.";
 
                         } else {
 
-                            /*
-                             * Login successful.
-                             * Use the patient_id verified against
-                             * the exact web_users account.
-                             */
                             session_regenerate_id(true);
 
                             $_SESSION["ravi4_patient_logged_in"] = true;
@@ -251,135 +244,154 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 }
 
 function ravi5_login_escape($value) {
-    return htmlspecialchars((string)$value, ENT_QUOTES, "UTF-8");
+    return htmlspecialchars(
+        (string)$value,
+        ENT_QUOTES,
+        "UTF-8"
+    );
 }
 ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Ravi5 Patient Login</title>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ravi5 Patient Login</title>
 
-    <style>
-        body {
-            font-family: Arial, sans-serif;
-            background: #f1f4f8;
-            margin: 0;
-            padding: 0;
-        }
-
-        .login-box {
-            width: 90%;
-            max-width: 400px;
-            margin: 80px auto;
-            padding: 25px;
-            background: white;
-            border-radius: 8px;
-            box-shadow: 0 2px 12px rgba(0,0,0,0.12);
-            box-sizing: border-box;
-        }
-
-        h2 {
-            text-align: center;
-            color: #263b55;
-        }
-
-        label {
-            display: block;
-            margin-top: 15px;
-            font-weight: bold;
-        }
-
-        input {
-            width: 100%;
-            box-sizing: border-box;
-            padding: 11px;
-            margin-top: 6px;
-            border: 1px solid #ccc;
-            border-radius: 5px;
-            font-size: 15px;
-        }
-
-        button {
-            width: 100%;
-            padding: 12px;
-            margin-top: 22px;
-            background: #1769aa;
-            color: white;
-            border: none;
-            border-radius: 5px;
-            font-size: 16px;
-            cursor: pointer;
-        }
-
-        button:hover {
-            background: #10558c;
-        }
-
-        .error {
-            background: #ffe6e6;
-            color: #a00000;
-            padding: 10px;
-            border-radius: 5px;
-            margin-top: 15px;
-            text-align: center;
-        }
-
-        .footer {
-            text-align: center;
-            color: #777;
-            font-size: 12px;
-            margin-top: 20px;
-        }
-    </style>
+<style>
+body {
+    font-family: Arial, sans-serif;
+    background: #f1f4f8;
+    margin: 0;
+    padding: 0;
+}
+.login-box {
+    width: 90%;
+    max-width: 400px;
+    margin: 65px auto;
+    padding: 25px;
+    background: white;
+    border-radius: 8px;
+    box-shadow: 0 2px 12px rgba(0,0,0,.12);
+    box-sizing: border-box;
+}
+h2 {
+    text-align: center;
+    color: #263b55;
+}
+label {
+    display: block;
+    margin-top: 15px;
+    font-weight: bold;
+}
+input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 11px;
+    margin-top: 6px;
+    border: 1px solid #ccc;
+    border-radius: 5px;
+    font-size: 15px;
+}
+button {
+    width: 100%;
+    padding: 12px;
+    margin-top: 22px;
+    background: #1769aa;
+    color: white;
+    border: none;
+    border-radius: 5px;
+    font-size: 16px;
+    cursor: pointer;
+}
+button:hover {
+    background: #10558c;
+}
+.error {
+    background: #ffe6e6;
+    color: #a00000;
+    padding: 10px;
+    border-radius: 5px;
+    margin-top: 15px;
+    text-align: center;
+}
+.register-link {
+    text-align: center;
+    margin-top: 22px;
+    padding: 13px;
+    background: #eef6ff;
+    border-radius: 5px;
+    line-height: 1.6;
+}
+.register-link a {
+    color: #1769aa;
+    font-weight: bold;
+    text-decoration: none;
+}
+.register-link a:hover {
+    text-decoration: underline;
+}
+.footer {
+    text-align: center;
+    color: #777;
+    font-size: 12px;
+    margin-top: 20px;
+}
+</style>
 </head>
 
 <body>
-    <div class="login-box">
+<div class="login-box">
 
-        <h2>Patient Login</h2>
+<h2>Patient Login</h2>
 
-        <p style="text-align:center;">
-            Ravi5 Patient Monitoring System
-        </p>
+<p style="text-align:center;">
+Ravi5 Patient Monitoring System
+</p>
 
-        <?php if ($error_message !== ""): ?>
-            <div class="error">
-                <?php echo ravi5_login_escape($error_message); ?>
-            </div>
-        <?php endif; ?>
+<?php if ($error_message !== ""): ?>
+<div class="error">
+    <?php echo ravi5_login_escape($error_message); ?>
+</div>
+<?php endif; ?>
 
-        <form method="POST" action="login.php">
+<form method="POST" action="login.php">
 
-            <label for="username">Username</label>
-            <input
-                type="text"
-                id="username"
-                name="username"
-                value="<?php echo ravi5_login_escape($username); ?>"
-                maxlength="50"
-                autocomplete="username"
-                required
-            >
+    <label for="username">Username</label>
+    <input
+        type="text"
+        id="username"
+        name="username"
+        value="<?php echo ravi5_login_escape($username); ?>"
+        maxlength="50"
+        autocomplete="username"
+        required
+    >
 
-            <label for="password">Password</label>
-            <input
-                type="password"
-                id="password"
-                name="password"
-                autocomplete="current-password"
-                required
-            >
+    <label for="password">Password</label>
+    <input
+        type="password"
+        id="password"
+        name="password"
+        autocomplete="current-password"
+        required
+    >
 
-            <button type="submit">Login</button>
+    <button type="submit">Login</button>
 
-        </form>
+</form>
 
-        <div class="footer">
-            Ravi5 Patient Monitoring System
-        </div>
+<div class="register-link">
+    <strong>New Patient?</strong><br>
+    <a href="register.php">Register a New Patient Here</a>
+    <br>
+    <small>Activation code required. Administrator approval is needed before login.</small>
+</div>
 
-    </div>
+<div class="footer">
+Ravi5 Patient Monitoring System
+</div>
+
+</div>
 </body>
 </html>
