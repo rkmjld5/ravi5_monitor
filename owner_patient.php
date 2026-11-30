@@ -1,421 +1,329 @@
 <?php
 /*
 =========================================================
-RAVI4 PATIENT MONITORING SYSTEM
-File: owner_patient.php
+RAVI5 PATIENT MONITORING SYSTEM
+FILE: owner_patient.php
 
 PURPOSE:
-1. Verify Ravi4 owner login.
-2. Receive patient_id from owner.php.
-3. Display patient information.
-4. Display assigned ESP32 devices.
-5. Display recent monitoring readings.
-6. Display dashboard alerts.
+1. Patient-only full monitoring report.
+2. Require patient_access.php authentication.
+3. Show only the authenticated patient's information.
+4. Show that patient's device assignments.
+5. Show that patient's monitoring readings.
+6. Show that patient's alerts.
 
-READ ONLY:
-This page does not change patient accounts,
-device assignments, monitoring readings or alerts.
-
-IMPORTANT:
-This file uses Ravi4 session variables.
+SECURITY:
+- Patient ID is taken only from the authenticated session.
+- URL patient_id is deliberately ignored.
+- This page does not use the Ravi4 administrator login.
+- This page is read-only.
 =========================================================
 */
 
-require_once __DIR__ . "/config.php";
+require_once __DIR__ . "/patient_access.php";
 
 date_default_timezone_set("Asia/Kolkata");
 
-
-// -------------------------------------------------------
-// 1. CHECK RAVI4 OWNER LOGIN
-// -------------------------------------------------------
-
-if (
-    empty($_SESSION["ravi4_owner_logged_in"]) ||
-    $_SESSION["ravi4_owner_logged_in"] !== true
-) {
-    header("Location: owner_login.php");
-    exit;
+if (!isset($db) || !($db instanceof mysqli)) {
+    die("Database connection is not available.");
 }
 
+$patient_id   = (string)$patient_id;
+$patient_name = (string)$patient_name;
+$device_id    = (string)$device_id;
 
-// -------------------------------------------------------
-// 2. SAFE HTML OUTPUT FUNCTION
-// -------------------------------------------------------
-
-function report_h($value)
-{
-    return htmlspecialchars(
-        (string)($value ?? ""),
-        ENT_QUOTES,
-        "UTF-8"
-    );
+function ravi5_report_h($value) {
+    return htmlspecialchars((string)($value ?? ""), ENT_QUOTES, "UTF-8");
 }
 
-
-// -------------------------------------------------------
-// 3. GET PATIENT ID
-// -------------------------------------------------------
-
-$patientId = trim(
-    (string)($_GET["patient_id"] ?? "")
-);
-
-if ($patientId === "") {
-    die("Patient ID was not provided.");
+function ravi5_report_value($value) {
+    if ($value === null || $value === "") {
+        return "—";
+    }
+    return htmlspecialchars((string)$value, ENT_QUOTES, "UTF-8");
 }
 
+$patient = null;
+$assignments = [];
+$readings = [];
+$alerts = [];
+$page_errors = [];
 
-// -------------------------------------------------------
-// 4. LOAD PATIENT DETAILS
-// -------------------------------------------------------
+/* -------------------------------------------------------
+   1. PATIENT DETAILS
+------------------------------------------------------- */
 
-$patientSql = "
-    SELECT *
+$stmt = $db->prepare("
+    SELECT
+        patient_id,
+        full_name,
+        age,
+        blood_group,
+        gender,
+        contact,
+        email,
+        notes,
+        created_at
     FROM patients
     WHERE patient_id = ?
     LIMIT 1
-";
+");
 
-$patientStmt = $db->prepare($patientSql);
+if ($stmt) {
+    $stmt->bind_param("s", $patient_id);
+    $stmt->execute();
 
-if (!$patientStmt) {
+    $result = $stmt->get_result();
+    $patient = $result ? $result->fetch_assoc() : null;
 
-    error_log(
-        "Ravi4 owner patient report error: " . $db->error
-    );
-
-    die("Unable to prepare patient query.");
+    $stmt->close();
+} else {
+    error_log("Ravi5 report patient query error: " . $db->error);
+    $page_errors[] = "Patient information could not be loaded.";
 }
 
-$patientStmt->bind_param("s", $patientId);
+/* -------------------------------------------------------
+   2. DEVICE ASSIGNMENTS FOR THIS PATIENT ONLY
+------------------------------------------------------- */
 
-if (!$patientStmt->execute()) {
-
-    $patientStmt->close();
-
-    die("Unable to load patient information.");
-}
-
-$patientResult = $patientStmt->get_result();
-
-$patient = $patientResult->fetch_assoc();
-
-$patientStmt->close();
-
-if (!$patient) {
-    die("Patient record was not found.");
-}
-
-
-// -------------------------------------------------------
-// 5. GET PATIENT NAME
-// -------------------------------------------------------
-
-$patientName =
-    $patient["patient_name"]
-    ?? $patient["name"]
-    ?? $patient["full_name"]
-    ?? $patientId;
-
-
-// -------------------------------------------------------
-// 6. LOAD DEVICE ASSIGNMENTS
-// -------------------------------------------------------
-
-$devices = [];
-
-$deviceSql = "
-    SELECT *
+$stmt = $db->prepare("
+    SELECT
+        device_id,
+        description,
+        enabled,
+        start_date_time,
+        end_date_time
     FROM patient_devices
     WHERE patient_id = ?
     ORDER BY device_id
-";
+");
 
-$deviceStmt = $db->prepare($deviceSql);
+if ($stmt) {
+    $stmt->bind_param("s", $patient_id);
+    $stmt->execute();
 
-if (!$deviceStmt) {
+    $result = $stmt->get_result();
 
-    error_log(
-        "Ravi4 owner device report error: " . $db->error
-    );
+    if ($result) {
+        while ($row = $result->fetch_assoc()) {
+            $assignments[] = $row;
+        }
+    }
 
-    die("Unable to prepare device query.");
+    $stmt->close();
+} else {
+    error_log("Ravi5 report assignment query error: " . $db->error);
+    $page_errors[] = "Device assignment information could not be loaded.";
 }
 
-$deviceStmt->bind_param("s", $patientId);
+/* -------------------------------------------------------
+   3. MONITORING READINGS FOR THIS PATIENT ONLY
+------------------------------------------------------- */
 
-if (!$deviceStmt->execute()) {
-
-    $deviceStmt->close();
-
-    die("Unable to load device assignments.");
-}
-
-$deviceResult = $deviceStmt->get_result();
-
-while ($row = $deviceResult->fetch_assoc()) {
-
-    $devices[] = $row;
-}
-
-$deviceStmt->close();
-
-
-// -------------------------------------------------------
-// 7. LOAD MONITORING READINGS
-// -------------------------------------------------------
-
-$readings = [];
-
-$monitorSql = "
-    SELECT *
+$stmt = $db->prepare("
+    SELECT
+        recorded_at,
+        device_id,
+        room_temperature,
+        humidity,
+        bpm,
+        spo2,
+        body_temperature,
+        mode
     FROM monitoring_readings
     WHERE patient_id = ?
     ORDER BY recorded_at DESC
     LIMIT 200
-";
+");
 
-$monitorStmt = $db->prepare($monitorSql);
+if ($stmt) {
+    $stmt->bind_param("s", $patient_id);
+    $stmt->execute();
 
-if (!$monitorStmt) {
+    $result = $stmt->get_result();
 
-    error_log(
-        "Ravi4 owner monitoring report error: " . $db->error
-    );
+    if ($result) {
+        while ($row = $result->fetch_assoc()) {
+            $readings[] = $row;
+        }
+    }
 
-    die("Unable to prepare monitoring query.");
+    $stmt->close();
+} else {
+    error_log("Ravi5 report readings query error: " . $db->error);
+    $page_errors[] = "Monitoring readings could not be loaded.";
 }
 
-$monitorStmt->bind_param("s", $patientId);
+/* -------------------------------------------------------
+   4. ALERTS FOR THIS PATIENT ONLY
+------------------------------------------------------- */
 
-if (!$monitorStmt->execute()) {
-
-    $monitorStmt->close();
-
-    die("Unable to load monitoring readings.");
-}
-
-$monitorResult = $monitorStmt->get_result();
-
-while ($row = $monitorResult->fetch_assoc()) {
-
-    $readings[] = $row;
-}
-
-$monitorStmt->close();
-
-
-// -------------------------------------------------------
-// 8. LOAD DASHBOARD ALERTS
-// -------------------------------------------------------
-
-$alerts = [];
-
-$alertSql = "
-    SELECT *
+$stmt = $db->prepare("
+    SELECT
+        recorded_at,
+        device_id,
+        parameter_name,
+        measured_value,
+        alert_message,
+        acknowledged
     FROM alerts
     WHERE patient_id = ?
     ORDER BY recorded_at DESC
     LIMIT 200
-";
+");
 
-$alertStmt = $db->prepare($alertSql);
+if ($stmt) {
+    $stmt->bind_param("s", $patient_id);
+    $stmt->execute();
 
-if (!$alertStmt) {
+    $result = $stmt->get_result();
 
-    error_log(
-        "Ravi4 owner alert report error: " . $db->error
-    );
-
-    die("Unable to prepare alert query.");
-}
-
-$alertStmt->bind_param("s", $patientId);
-
-if (!$alertStmt->execute()) {
-
-    $alertStmt->close();
-
-    die("Unable to load patient alerts.");
-}
-
-$alertResult = $alertStmt->get_result();
-
-while ($row = $alertResult->fetch_assoc()) {
-
-    $alerts[] = $row;
-}
-
-$alertStmt->close();
-
-
-// -------------------------------------------------------
-// 9. HELPER TO DISPLAY DATABASE VALUES
-// -------------------------------------------------------
-
-function report_value($row, $column, $default = "-")
-{
-    if (
-        isset($row[$column]) &&
-        $row[$column] !== ""
-    ) {
-        return $row[$column];
+    if ($result) {
+        while ($row = $result->fetch_assoc()) {
+            $alerts[] = $row;
+        }
     }
 
-    return $default;
+    $stmt->close();
+} else {
+    error_log("Ravi5 report alerts query error: " . $db->error);
+    $page_errors[] = "Alert information could not be loaded.";
 }
 
-
-// -------------------------------------------------------
-// 10. GET RAVI4 OWNER USERNAME
-// -------------------------------------------------------
-
-$ownerUsername =
-    $_SESSION["ravi4_owner_username"] ?? "Owner";
-
 ?>
-
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
 
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-<meta name="viewport"
-      content="width=device-width, initial-scale=1.0">
-
-<title>Patient Report - Ravi4</title>
+<title>Ravi5 Patient Full Report</title>
 
 <style>
-
-* {
-    box-sizing: border-box;
-}
-
-body {
-    margin: 0;
-    padding: 20px;
-    font-family: Arial, sans-serif;
-    background: #f3f6fa;
-    color: #263238;
-}
-
-.container {
-    max-width: 1250px;
-    margin: auto;
-}
-
-.header {
-    background: #17365d;
-    color: white;
-    padding: 18px;
-    border-radius: 8px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 10px;
-}
-
-.header h2 {
-    margin: 0 0 7px 0;
-}
-
-.header a {
-    color: white;
-    text-decoration: none;
-    background: #1769aa;
-    padding: 10px 14px;
-    border-radius: 5px;
-    display: inline-block;
-    margin: 3px;
-}
-
-.card {
-    background: white;
-    padding: 18px;
-    margin-top: 20px;
-    border-radius: 8px;
-    box-shadow: 0 2px 8px rgba(0,0,0,0.07);
-}
-
-h3 {
-    color: #17365d;
-    margin-top: 0;
-}
-
-.info {
-    background: #e8f2ff;
-    padding: 14px;
-    border-radius: 5px;
-    line-height: 1.9;
-}
-
-table {
-    width: 100%;
-    border-collapse: collapse;
-    margin-top: 12px;
-    background: white;
-}
-
-th, td {
-    border: 1px solid #ddd;
-    padding: 9px;
-    text-align: left;
-    font-size: 13px;
-}
-
-th {
-    background: #e9eef5;
-}
-
-tr:nth-child(even) {
-    background: #fafafa;
-}
-
-.table-wrap {
-    overflow-x: auto;
-}
-
-.status-ok {
-    color: #147a35;
-    font-weight: bold;
-}
-
-.status-pending {
-    color: #b52b2b;
-    font-weight: bold;
-}
-
-.small {
-    color: #666;
-    font-size: 13px;
-}
-
-@media(max-width:700px) {
-
     body {
-        padding: 10px;
+        font-family: Arial, sans-serif;
+        background: #f1f4f8;
+        margin: 0;
+        padding: 15px;
+        color: #263238;
     }
 
-    .header {
-        display: block;
+    .container {
+        max-width: 1250px;
+        margin: auto;
     }
 
-    .header a {
+    .panel {
+        background: white;
+        padding: 18px;
+        margin-bottom: 18px;
+        border-radius: 8px;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+    }
+
+    h1, h2 {
+        color: #263b55;
+        margin-top: 0;
+    }
+
+    .top-links {
+        margin-bottom: 15px;
+    }
+
+    .button {
         display: inline-block;
-        margin-top: 12px;
+        padding: 10px 15px;
+        margin: 4px;
+        background: #1769aa;
+        color: white;
+        text-decoration: none;
+        border-radius: 5px;
+    }
+
+    .logout {
+        background: #a83232;
+    }
+
+    .error {
+        background: #ffe6e6;
+        color: #900;
+        padding: 10px;
+        margin-bottom: 10px;
+        border-radius: 5px;
+    }
+
+    .info-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+        gap: 12px;
+    }
+
+    .info-item {
+        background: #f7f9fb;
+        padding: 12px;
+        border-radius: 5px;
+    }
+
+    .info-item strong {
+        display: block;
+        margin-bottom: 5px;
+        color: #42566b;
+    }
+
+    .table-wrap {
+        overflow-x: auto;
+    }
+
+    table {
+        width: 100%;
+        border-collapse: collapse;
+        min-width: 750px;
     }
 
     th, td {
-        padding: 7px;
-        font-size: 12px;
+        border: 1px solid #ddd;
+        padding: 9px;
+        text-align: left;
+        font-size: 13px;
+        vertical-align: top;
     }
 
-}
+    th {
+        background: #eaf0f6;
+        color: #263b55;
+    }
 
+    tr:nth-child(even) {
+        background: #fafafa;
+    }
+
+    .empty {
+        color: #777;
+        padding: 12px;
+    }
+
+    @media print {
+        body {
+            background: white;
+            padding: 0;
+        }
+
+        .panel {
+            box-shadow: none;
+            border: 1px solid #ddd;
+            break-inside: avoid;
+        }
+
+        .top-links {
+            display: none;
+        }
+    }
+
+    @media (max-width: 600px) {
+        body { padding: 8px; }
+        .panel { padding: 12px; }
+    }
 </style>
 
 </head>
@@ -424,312 +332,245 @@ tr:nth-child(even) {
 
 <div class="container">
 
+    <div class="panel">
 
-    <!-- PAGE HEADER -->
-
-    <div class="header">
-
-        <div>
-
-            <h2>Patient Monitoring Report</h2>
-
-            <div>
-                Owner:
-                <?= report_h($ownerUsername) ?>
-            </div>
-
+        <div class="top-links">
+            <a class="button" href="owner.php">Back to Dashboard</a>
+            <a class="button" href="#" onclick="window.print(); return false;">Print Report</a>
+            <a class="button logout" href="logout.php">Logout</a>
         </div>
 
-        <div>
+        <h1>Patient Monitoring Full Report</h1>
 
-            <a href="owner.php">
-                Back to Owner Dashboard
-            </a>
-
-            <a href="owner_logout.php">
-                Logout
-            </a>
-
-        </div>
-
-    </div>
-
-
-    <!-- PATIENT INFORMATION -->
-
-    <div class="card">
-
-        <h3>Patient Information</h3>
-
-        <div class="info">
-
-            <strong>Patient ID:</strong>
-            <?= report_h($patientId) ?>
-
-            <br>
-
-            <strong>Patient Name:</strong>
-            <?= report_h($patientName) ?>
-
-            <br>
-
-            <strong>Assigned Device:</strong>
-
-            <?php if (count($devices) === 0): ?>
-
-                No device assigned.
-
-            <?php else: ?>
-
-                <?php foreach ($devices as $device): ?>
-
-                    <?= report_h($device["device_id"]) ?>
-
-                    <?php if (isset($device["enabled"])): ?>
-
-                        (
-                        <?= ((int)$device["enabled"] === 1)
-                            ? "Enabled"
-                            : "Disabled" ?>
-                        )
-
-                    <?php endif; ?>
-
-                    <br>
-
-                <?php endforeach; ?>
-
-            <?php endif; ?>
-
-        </div>
-
-    </div>
-
-
-    <!-- MONITORING SUMMARY -->
-
-    <div class="card">
-
-        <h3>Monitoring Summary</h3>
+        <p>Ravi5 Patient Monitoring System</p>
 
         <p>
-            Total readings displayed:
-            <strong><?= count($readings) ?></strong>
+            <strong>Patient:</strong>
+            <?php echo ravi5_report_h($patient_name); ?>
+
+            &nbsp; | &nbsp;
+
+            <strong>Patient ID:</strong>
+            <?php echo ravi5_report_h($patient_id); ?>
+
+            &nbsp; | &nbsp;
+
+            <strong>Device:</strong>
+            <?php echo ravi5_report_h($device_id); ?>
         </p>
 
-        <?php if (count($readings) === 0): ?>
+        <p>
+            <strong>Report generated:</strong>
+            <?php echo date("d-m-Y h:i:s A"); ?>
+        </p>
 
-            <p>No monitoring readings found.</p>
+    </div>
+
+    <?php foreach ($page_errors as $message): ?>
+        <div class="error">
+            <?php echo ravi5_report_h($message); ?>
+        </div>
+    <?php endforeach; ?>
+
+    <div class="panel">
+
+        <h2>Patient Information</h2>
+
+        <?php if ($patient): ?>
+
+            <div class="info-grid">
+
+                <div class="info-item">
+                    <strong>Patient Name</strong>
+                    <?php echo ravi5_report_h($patient["full_name"]); ?>
+                </div>
+
+                <div class="info-item">
+                    <strong>Patient ID</strong>
+                    <?php echo ravi5_report_h($patient["patient_id"]); ?>
+                </div>
+
+                <div class="info-item">
+                    <strong>Age</strong>
+                    <?php echo ravi5_report_value($patient["age"]); ?>
+                </div>
+
+                <div class="info-item">
+                    <strong>Gender</strong>
+                    <?php echo ravi5_report_value($patient["gender"]); ?>
+                </div>
+
+                <div class="info-item">
+                    <strong>Blood Group</strong>
+                    <?php echo ravi5_report_value($patient["blood_group"]); ?>
+                </div>
+
+                <div class="info-item">
+                    <strong>Contact</strong>
+                    <?php echo ravi5_report_value($patient["contact"]); ?>
+                </div>
+
+                <div class="info-item">
+                    <strong>Email</strong>
+                    <?php echo ravi5_report_value($patient["email"]); ?>
+                </div>
+
+                <div class="info-item">
+                    <strong>Notes</strong>
+                    <?php echo ravi5_report_value($patient["notes"]); ?>
+                </div>
+
+            </div>
 
         <?php else: ?>
+
+            <p class="empty">Patient details were not found.</p>
+
+        <?php endif; ?>
+
+    </div>
+
+    <div class="panel">
+
+        <h2>Device Assignment History</h2>
+
+        <?php if (count($assignments) > 0): ?>
 
             <div class="table-wrap">
 
                 <table>
 
-                    <thead>
+                    <tr>
+                        <th>Device ID</th>
+                        <th>Description</th>
+                        <th>Enabled</th>
+                        <th>Start Date / Time</th>
+                        <th>End Date / Time</th>
+                    </tr>
+
+                    <?php foreach ($assignments as $assignment): ?>
 
                         <tr>
-                            <th>Date and Time</th>
-                            <th>Device ID</th>
-                            <th>Room Temp.</th>
-                            <th>Humidity</th>
-                            <th>BPM</th>
-                            <th>SpO2</th>
-                            <th>Body Temp.</th>
-                            <th>Mode</th>
+                            <td><?php echo ravi5_report_h($assignment["device_id"]); ?></td>
+                            <td><?php echo ravi5_report_value($assignment["description"]); ?></td>
+                            <td>
+                                <?php echo ((int)$assignment["enabled"] === 1) ? "Yes" : "No"; ?>
+                            </td>
+                            <td><?php echo ravi5_report_value($assignment["start_date_time"]); ?></td>
+                            <td><?php echo ravi5_report_value($assignment["end_date_time"]); ?></td>
                         </tr>
 
-                    </thead>
+                    <?php endforeach; ?>
 
-                    <tbody>
+                </table>
+
+            </div>
+
+        <?php else: ?>
+
+            <p class="empty">No device assignment records found.</p>
+
+        <?php endif; ?>
+
+    </div>
+
+    <div class="panel">
+
+        <h2>Monitoring Readings — Latest 200 Records</h2>
+
+        <?php if (count($readings) > 0): ?>
+
+            <div class="table-wrap">
+
+                <table>
+
+                    <tr>
+                        <th>Date / Time</th>
+                        <th>Device ID</th>
+                        <th>Room Temp (°C)</th>
+                        <th>Humidity (%)</th>
+                        <th>BPM</th>
+                        <th>SpO2 (%)</th>
+                        <th>Body Temp (°C)</th>
+                        <th>Mode</th>
+                    </tr>
 
                     <?php foreach ($readings as $reading): ?>
 
                         <tr>
-
-                            <td>
-                                <?= report_h(
-                                    report_value($reading, "recorded_at")
-                                ) ?>
-                            </td>
-
-                            <td>
-                                <?= report_h(
-                                    report_value($reading, "device_id")
-                                ) ?>
-                            </td>
-
-                            <td>
-                                <?= report_h(
-                                    report_value($reading, "room_temperature")
-                                ) ?>
-                            </td>
-
-                            <td>
-                                <?= report_h(
-                                    report_value($reading, "humidity")
-                                ) ?>
-                            </td>
-
-                            <td>
-                                <?= report_h(
-                                    report_value($reading, "bpm")
-                                ) ?>
-                            </td>
-
-                            <td>
-                                <?= report_h(
-                                    report_value($reading, "spo2")
-                                ) ?>
-                            </td>
-
-                            <td>
-                                <?= report_h(
-                                    report_value($reading, "body_temperature")
-                                ) ?>
-                            </td>
-
-                            <td>
-                                <?= report_h(
-                                    report_value($reading, "mode")
-                                ) ?>
-                            </td>
-
+                            <td><?php echo ravi5_report_h($reading["recorded_at"]); ?></td>
+                            <td><?php echo ravi5_report_h($reading["device_id"]); ?></td>
+                            <td><?php echo ravi5_report_value($reading["room_temperature"]); ?></td>
+                            <td><?php echo ravi5_report_value($reading["humidity"]); ?></td>
+                            <td><?php echo ravi5_report_value($reading["bpm"]); ?></td>
+                            <td><?php echo ravi5_report_value($reading["spo2"]); ?></td>
+                            <td><?php echo ravi5_report_value($reading["body_temperature"]); ?></td>
+                            <td><?php echo ravi5_report_value($reading["mode"]); ?></td>
                         </tr>
 
                     <?php endforeach; ?>
-
-                    </tbody>
 
                 </table>
 
             </div>
 
+        <?php else: ?>
+
+            <p class="empty">No monitoring readings found for this patient.</p>
+
         <?php endif; ?>
 
     </div>
 
+    <div class="panel">
 
-    <!-- ALERT HISTORY -->
+        <h2>Alerts — Latest 200 Records</h2>
 
-    <div class="card">
-
-        <h3>Dashboard Alert History</h3>
-
-        <p>
-            Total alerts displayed:
-            <strong><?= count($alerts) ?></strong>
-        </p>
-
-        <?php if (count($alerts) === 0): ?>
-
-            <p>No alerts found.</p>
-
-        <?php else: ?>
+        <?php if (count($alerts) > 0): ?>
 
             <div class="table-wrap">
 
                 <table>
 
-                    <thead>
-
-                        <tr>
-                            <th>Date and Time</th>
-                            <th>Device ID</th>
-                            <th>Parameter</th>
-                            <th>Measured Value</th>
-                            <th>Alert Message</th>
-                            <th>Status</th>
-                        </tr>
-
-                    </thead>
-
-                    <tbody>
+                    <tr>
+                        <th>Date / Time</th>
+                        <th>Device ID</th>
+                        <th>Parameter</th>
+                        <th>Measured Value</th>
+                        <th>Alert Message</th>
+                        <th>Acknowledged</th>
+                    </tr>
 
                     <?php foreach ($alerts as $alert): ?>
 
                         <tr>
-
+                            <td><?php echo ravi5_report_h($alert["recorded_at"]); ?></td>
+                            <td><?php echo ravi5_report_h($alert["device_id"]); ?></td>
+                            <td><?php echo ravi5_report_h($alert["parameter_name"]); ?></td>
+                            <td><?php echo ravi5_report_value($alert["measured_value"]); ?></td>
+                            <td><?php echo ravi5_report_value($alert["alert_message"]); ?></td>
                             <td>
-                                <?= report_h(
-                                    report_value($alert, "recorded_at")
-                                ) ?>
+                                <?php echo ((int)$alert["acknowledged"] === 1) ? "Yes" : "No"; ?>
                             </td>
-
-                            <td>
-                                <?= report_h(
-                                    report_value($alert, "device_id")
-                                ) ?>
-                            </td>
-
-                            <td>
-                                <?= report_h(
-                                    report_value($alert, "parameter_name")
-                                ) ?>
-                            </td>
-
-                            <td>
-                                <?= report_h(
-                                    report_value($alert, "measured_value")
-                                ) ?>
-                            </td>
-
-                            <td>
-                                <?= report_h(
-                                    report_value($alert, "alert_message")
-                                ) ?>
-                            </td>
-
-                            <td>
-
-                                <?php if (
-                                    isset($alert["acknowledged"]) &&
-                                    (int)$alert["acknowledged"] === 1
-                                ): ?>
-
-                                    <span class="status-ok">
-                                        Acknowledged
-                                    </span>
-
-                                <?php else: ?>
-
-                                    <span class="status-pending">
-                                        Pending
-                                    </span>
-
-                                <?php endif; ?>
-
-                            </td>
-
                         </tr>
 
                     <?php endforeach; ?>
-
-                    </tbody>
 
                 </table>
 
             </div>
 
+        <?php else: ?>
+
+            <p class="empty">No alerts found for this patient.</p>
+
         <?php endif; ?>
 
     </div>
 
-
-    <!-- FOOTER -->
-
-    <div class="card">
-
-        <p class="small">
-            Ravi4 Patient Monitoring Report.
-            This report is read-only. No patient records,
-            device assignments or historical readings
-            have been changed.
-        </p>
-
-    </div>
-
+    <p style="text-align:center;color:#777;font-size:12px;">
+        Ravi5 Patient Monitoring System — Patient report
+    </p>
 
 </div>
 
