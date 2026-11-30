@@ -1,37 +1,48 @@
 <?php
 /*
-RAVI5 TEMPORARY SESSION TEST
-Delete this file after testing.
+RAVI5 SESSION DIAGNOSTIC
+Temporary file. Delete after testing.
 */
 
 require_once __DIR__ . "/config.php";
 
 header("Content-Type: text/plain; charset=UTF-8");
 
-echo "RAVI5 SESSION TEST\n";
-echo "------------------\n";
+$cookieName = session_name();
+$cookieValue = $_COOKIE[$cookieName] ?? "";
 
-echo "Session name: " . session_name() . "\n";
-echo "Session ID exists: " .
-    (session_id() !== "" ? "YES" : "NO") . "\n";
+echo "RAVI5 SESSION DIAGNOSTIC\n";
+echo "========================\n\n";
 
-echo "Login flag: ";
-var_export($_SESSION["ravi4_patient_logged_in"] ?? "NOT SET");
-echo "\n";
+echo "Session name: " . $cookieName . "\n";
+echo "PHP session ID: " . session_id() . "\n";
+echo "Browser cookie value: " .
+    ($cookieValue !== "" ? $cookieValue : "NOT RECEIVED") . "\n";
 
-echo "Patient ID: ";
-var_export($_SESSION["ravi4_patient_id"] ?? "NOT SET");
-echo "\n";
+echo "Cookie and PHP session ID match: ";
+echo (
+    $cookieValue !== "" &&
+    hash_equals(session_id(), $cookieValue)
+) ? "YES\n" : "NO\n";
 
-echo "Patient name: ";
-var_export($_SESSION["ravi4_patient_name"] ?? "NOT SET");
-echo "\n";
+echo "\nPATIENT SESSION DATA\n";
+echo "--------------------\n";
 
-echo "Device ID: ";
-var_export($_SESSION["ravi4_device_id"] ?? "NOT SET");
-echo "\n";
+foreach ([
+    "ravi4_patient_logged_in",
+    "ravi4_username",
+    "ravi4_patient_id",
+    "ravi4_patient_name",
+    "ravi4_device_id",
+    "ravi4_role"
+] as $key) {
+    echo $key . ": ";
+    var_export($_SESSION[$key] ?? "NOT SET");
+    echo "\n";
+}
 
-echo "Session cookie received: ";
-var_export($_COOKIE[session_name()] ?? "NOT RECEIVED");
-echo "\n";
+echo "\nSESSION STORAGE\n";
+echo "---------------\n";
+echo "Session save path: " . session_save_path() . "\n";
+echo "Session status: " . session_status() . "\n";
 ?>
