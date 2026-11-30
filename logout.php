@@ -1,68 +1,44 @@
 <?php
 /*
 =========================================================
-RAVI3 PATIENT MONITORING SYSTEM
-File: logout.php
+RAVI5 PATIENT MONITORING SYSTEM
+FILE: logout.php
 
 PURPOSE:
-1. End the Ravi3 patient login session.
-2. Remove patient session information.
-3. Clear the session cookie.
-4. Return the patient to login.php.
+1. Log out the Ravi5 patient.
+2. Clear patient session information.
+3. Destroy the session.
+4. Return to patient login page.
 
-IMPORTANT:
-This file does not delete any patient records,
-device assignments, monitoring readings or ECG readings.
+This file is for Ravi5 only.
 =========================================================
 */
 
-
-// -------------------------------------------------------
-// 1. LOAD RAVI3 CONFIGURATION
-// -------------------------------------------------------
-
 require_once __DIR__ . "/config.php";
 
-
-// -------------------------------------------------------
-// 2. REMOVE ALL SESSION VARIABLES
-// -------------------------------------------------------
-
+// Clear all session variables.
 $_SESSION = [];
 
-
-// -------------------------------------------------------
-// 3. REMOVE SESSION COOKIE
-// -------------------------------------------------------
-
+// Expire the session cookie.
 if (ini_get("session.use_cookies")) {
 
-    $cookieParameters = session_get_cookie_params();
+    $params = session_get_cookie_params();
 
     setcookie(
         session_name(),
         "",
-        time() - 3600,
-        $cookieParameters["path"],
-        $cookieParameters["domain"],
-        $cookieParameters["secure"],
-        $cookieParameters["httponly"]
+        time() - 42000,
+        $params["path"],
+        $params["domain"],
+        $params["secure"],
+        $params["httponly"]
     );
 }
 
-
-// -------------------------------------------------------
-// 4. DESTROY SESSION
-// -------------------------------------------------------
-
+// Destroy the patient session.
 session_destroy();
 
-
-// -------------------------------------------------------
-// 5. RETURN TO RAVI3 LOGIN PAGE
-// -------------------------------------------------------
-
+// Return to patient login.
 header("Location: login.php");
 exit;
-
 ?>
