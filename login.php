@@ -1,48 +1,39 @@
 <?php
 /*
 =========================================================
-PROJECT: RAVI5 PATIENT MONITORING SYSTEM
+RAVI5 PATIENT MONITORING SYSTEM
 FILE: login.php
 
 PURPOSE:
 1. Patient login only.
-2. Verify password using password_hash.
-3. Reject administrator accounts.
-4. Check account enabled status.
-5. Check login validity dates.
-6. Obtain patient_id directly from web_users.
-7. Verify the exact patient_id + device_id assignment.
-8. Check device assignment validity.
-9. Create the patient session.
+2. Reject administrator accounts.
+3. Verify password_hash.
+4. Check account enabled status and validity dates.
+5. Obtain patient_id from the exact web_users username.
+6. Verify exact patient_id + device_id assignment.
+7. Create the patient session expected by patient_access.php.
 
 IMPORTANT:
-- Ravi5 is for patient users only.
-- No administration login is permitted.
-- Does not modify database tables or passwords.
-- Does not modify Ravi4.
+- This file is for Ravi5 only.
+- Ravi4 administration files are not changed.
 - Uses MySQLi.
-- Retains session names expected by patient_access.php.
+- Does not modify database tables or passwords.
 =========================================================
 */
 
-
-// -------------------------------------------------------
-// 1. CONNECT TO DATABASE
-// -------------------------------------------------------
-
 require_once __DIR__ . "/config.php";
 
-if (!isset($conn) || !($conn instanceof mysqli)) {
-    die("Database connection is not available. Please check config.php.");
+if (!isset($db) || !($db instanceof mysqli)) {
+    error_log("Ravi5 login: MySQLi connection unavailable.");
+    die("Database connection is not available. Please contact the administrator.");
 }
 
+date_default_timezone_set("Asia/Kolkata");
 
-// -------------------------------------------------------
-// 2. CHECK WHETHER PATIENT IS ALREADY LOGGED IN
-// -------------------------------------------------------
-
+// Already logged in?
 if (
     !empty($_SESSION["ravi4_patient_logged_in"]) &&
+    $_SESSION["ravi4_patient_logged_in"] === true &&
     !empty($_SESSION["ravi4_patient_id"]) &&
     !empty($_SESSION["ravi4_device_id"])
 ) {
@@ -50,18 +41,8 @@ if (
     exit;
 }
 
-
-// -------------------------------------------------------
-// 3. PAGE VARIABLES
-// -------------------------------------------------------
-
 $error_message = "";
 $username = "";
-
-
-// -------------------------------------------------------
-// 4. PROCESS LOGIN FORM
-// -------------------------------------------------------
 
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
@@ -74,21 +55,12 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
     } else {
 
-        // ------------------------------------------------
-        // 5. FIND THE EXACT USER ACCOUNT
-        // ------------------------------------------------
-
         /*
-           IMPORTANT CORRECTION:
-
-           patient_id is obtained directly from web_users.
-
-           We must NOT find a patient using device_id alone,
-           because several patients may share one device.
-
-           Each patient login must identify its own patient.
-        */
-
+         * IMPORTANT:
+         * Find the exact account by username.
+         * patient_id is read directly from web_users.
+         * Never identify a patient by device_id alone.
+         */
         $sql = "
             SELECT
                 username,
@@ -104,12 +76,11 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             LIMIT 1
         ";
 
-        $stmt = $conn->prepare($sql);
+        $stmt = $db->prepare($sql);
 
         if (!$stmt) {
 
-            error_log("Ravi5 login prepare error: " . $conn->error);
-
+            error_log("Ravi5 login prepare error: " . $db->error);
             $error_message = "Unable to process login. Please try again.";
 
         } else {
@@ -129,184 +100,148 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             );
 
             $account_found = $stmt->fetch();
-
             $stmt->close();
-
-
-            // ------------------------------------------------
-            // 6. VERIFY USERNAME AND PASSWORD
-            // ------------------------------------------------
 
             if (
                 !$account_found ||
+                !is_string($password_hash) ||
                 !password_verify($password, $password_hash)
             ) {
 
                 $error_message = "Incorrect username or password.";
 
-            } elseif ($role !== "patient") {
-
-                // Ravi5 does not allow administrator login.
+            } elseif (strtolower((string)$role) !== "patient") {
 
                 $error_message = "This login is not a patient account.";
 
             } elseif ((int)$login_enabled !== 1) {
 
-                $error_message = "Your account is disabled. Please contact the owner.";
+                $error_message = "Your account is disabled. Please contact the administrator.";
 
             } elseif (empty($account_patient_id)) {
 
-                $error_message = "No patient is linked to this login account. Please contact the owner.";
+                $error_message = "No patient is linked to this login account. Please contact the administrator.";
+
+            } elseif (empty($device_id)) {
+
+                $error_message = "No monitoring device is assigned to your account.";
 
             } else {
 
-                // ------------------------------------------------
-                // 7. CHECK LOGIN VALIDITY DATES
-                // ------------------------------------------------
+                /*
+                 * Check account validity dates in PHP.
+                 * Empty database dates mean no limit.
+                 */
+                $now = new DateTime("now", new DateTimeZone("Asia/Kolkata"));
 
-                $date_sql = "
-                    SELECT
-                        (
-                            (? IS NULL OR ? <= NOW())
-                            AND
-                            (? IS NULL OR ? >= NOW())
-                        ) AS login_valid
-                ";
+                $login_date_valid = true;
 
-                $date_stmt = $conn->prepare($date_sql);
+                if ($valid_from !== null && trim((string)$valid_from) !== "") {
+                    try {
+                        $from = new DateTime((string)$valid_from, new DateTimeZone("Asia/Kolkata"));
+                        if ($now < $from) {
+                            $login_date_valid = false;
+                        }
+                    } catch (Exception $e) {
+                        $login_date_valid = false;
+                    }
+                }
 
-                if (!$date_stmt) {
+                if ($valid_until !== null && trim((string)$valid_until) !== "") {
+                    try {
+                        $until = new DateTime((string)$valid_until, new DateTimeZone("Asia/Kolkata"));
+                        if ($now > $until) {
+                            $login_date_valid = false;
+                        }
+                    } catch (Exception $e) {
+                        $login_date_valid = false;
+                    }
+                }
 
-                    error_log("Ravi5 login date check error: " . $conn->error);
+                if (!$login_date_valid) {
 
-                    $error_message = "Unable to verify your account. Please try again.";
+                    $error_message = "Your login validity period is not currently valid.";
 
                 } else {
 
-                    $date_stmt->bind_param(
-                        "ssss",
-                        $valid_from,
-                        $valid_from,
-                        $valid_until,
-                        $valid_until
-                    );
+                    /*
+                     * Verify the exact patient AND device assignment.
+                     *
+                     * Example:
+                     * ravimahajan4 -> P1004 -> ESP32-01
+                     *
+                     * This query cannot select P1001 merely because
+                     * P1001 shares ESP32-01.
+                     */
+                    $patient_sql = "
+                        SELECT
+                            p.patient_id,
+                            p.full_name
+                        FROM patient_devices d
+                        INNER JOIN patients p
+                            ON p.patient_id = d.patient_id
+                        WHERE d.patient_id = ?
+                          AND d.device_id = ?
+                          AND d.enabled = 1
+                          AND (
+                              d.start_date_time IS NULL
+                              OR d.start_date_time <= NOW()
+                          )
+                          AND (
+                              d.end_date_time IS NULL
+                              OR d.end_date_time >= NOW()
+                          )
+                        LIMIT 1
+                    ";
 
-                    $date_stmt->execute();
-                    $date_stmt->bind_result($login_valid);
-                    $date_stmt->fetch();
-                    $date_stmt->close();
+                    $patient_stmt = $db->prepare($patient_sql);
 
+                    if (!$patient_stmt) {
 
-                    if ((int)$login_valid !== 1) {
-
-                        $error_message = "Your login validity period has expired.";
-
-                    } elseif (empty($device_id)) {
-
-                        $error_message = "No monitoring device is assigned to your account.";
+                        error_log("Ravi5 assignment prepare error: " . $db->error);
+                        $error_message = "Unable to verify your patient/device assignment.";
 
                     } else {
 
-                        // ------------------------------------------------
-                        // 8. VERIFY THE EXACT PATIENT AND DEVICE ASSIGNMENT
-                        // ------------------------------------------------
+                        $patient_stmt->bind_param(
+                            "ss",
+                            $account_patient_id,
+                            $device_id
+                        );
 
-                        /*
-                           IMPORTANT CORRECTION:
+                        $patient_stmt->execute();
 
-                           We now check BOTH:
+                        $patient_stmt->bind_result(
+                            $verified_patient_id,
+                            $verified_patient_name
+                        );
 
-                           d.patient_id = account_patient_id
-                           d.device_id  = account device_id
+                        $patient_found = $patient_stmt->fetch();
+                        $patient_stmt->close();
 
-                           This prevents P1001 from being selected
-                           when P1004 or P1005 logs in.
+                        if (!$patient_found) {
 
-                           The query does not use device_id alone.
-                        */
-
-                        $patient_sql = "
-                            SELECT
-                                p.patient_id,
-                                p.full_name
-                            FROM patient_devices d
-                            INNER JOIN patients p
-                                ON p.patient_id = d.patient_id
-                            WHERE
-                                d.patient_id = ?
-                                AND d.device_id = ?
-                                AND d.enabled = 1
-                                AND (
-                                    d.start_date_time IS NULL
-                                    OR d.start_date_time <= NOW()
-                                )
-                                AND (
-                                    d.end_date_time IS NULL
-                                    OR d.end_date_time >= NOW()
-                                )
-                            LIMIT 1
-                        ";
-
-                        $patient_stmt = $conn->prepare($patient_sql);
-
-                        if (!$patient_stmt) {
-
-                            error_log("Ravi5 patient assignment error: " . $conn->error);
-
-                            $error_message = "Unable to verify your device assignment.";
+                            $error_message =
+                                "Your patient/device assignment is disabled, expired, or invalid. Please contact the administrator.";
 
                         } else {
 
-                            $patient_stmt->bind_param(
-                                "ss",
-                                $account_patient_id,
-                                $device_id
-                            );
+                            /*
+                             * Login successful.
+                             * Use the patient_id verified against
+                             * the exact web_users account.
+                             */
+                            session_regenerate_id(true);
 
-                            $patient_stmt->execute();
+                            $_SESSION["ravi4_patient_logged_in"] = true;
+                            $_SESSION["ravi4_username"] = $db_username;
+                            $_SESSION["ravi4_patient_id"] = $verified_patient_id;
+                            $_SESSION["ravi4_patient_name"] = $verified_patient_name;
+                            $_SESSION["ravi4_device_id"] = $device_id;
+                            $_SESSION["ravi4_role"] = "patient";
 
-                            $patient_stmt->bind_result(
-                                $patient_id,
-                                $patient_name
-                            );
-
-                            $patient_found = $patient_stmt->fetch();
-
-                            $patient_stmt->close();
-
-
-                            // ------------------------------------------------
-                            // 9. CHECK PATIENT AND DEVICE ASSIGNMENT
-                            // ------------------------------------------------
-
-                            if (!$patient_found) {
-
-                                $error_message =
-                                    "Your patient/device assignment is disabled, expired, or not valid. Please contact the owner.";
-
-                            } else {
-
-                                // ------------------------------------------------
-                                // 10. PATIENT LOGIN SUCCESSFUL
-                                // ------------------------------------------------
-
-                                session_regenerate_id(true);
-
-                                $_SESSION["ravi4_patient_logged_in"] = true;
-
-                                $_SESSION["ravi4_username"] = $db_username;
-
-                                $_SESSION["ravi4_patient_id"] = $patient_id;
-
-                                $_SESSION["ravi4_patient_name"] = $patient_name;
-
-                                $_SESSION["ravi4_device_id"] = $device_id;
-
-                                $_SESSION["ravi4_role"] = "patient";
-
-                                header("Location: index.php");
-                                exit;
-                            }
+                            header("Location: index.php");
+                            exit;
                         }
                     }
                 }
@@ -315,30 +250,18 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     }
 }
 
-
-// -------------------------------------------------------
-// 11. DISPLAY PATIENT LOGIN PAGE
-// -------------------------------------------------------
-
 function ravi5_login_escape($value) {
     return htmlspecialchars((string)$value, ENT_QUOTES, "UTF-8");
 }
-
 ?>
-
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
-
     <meta charset="UTF-8">
-
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
     <title>Ravi5 Patient Login</title>
 
     <style>
-
         body {
             font-family: Arial, sans-serif;
             background: #f1f4f8;
@@ -409,13 +332,10 @@ function ravi5_login_escape($value) {
             font-size: 12px;
             margin-top: 20px;
         }
-
     </style>
-
 </head>
 
 <body>
-
     <div class="login-box">
 
         <h2>Patient Login</h2>
@@ -425,19 +345,17 @@ function ravi5_login_escape($value) {
         </p>
 
         <?php if ($error_message !== ""): ?>
-
             <div class="error">
                 <?php echo ravi5_login_escape($error_message); ?>
             </div>
-
         <?php endif; ?>
 
         <form method="POST" action="login.php">
 
-            <label>Username</label>
-
+            <label for="username">Username</label>
             <input
                 type="text"
+                id="username"
                 name="username"
                 value="<?php echo ravi5_login_escape($username); ?>"
                 maxlength="50"
@@ -445,18 +363,16 @@ function ravi5_login_escape($value) {
                 required
             >
 
-            <label>Password</label>
-
+            <label for="password">Password</label>
             <input
                 type="password"
+                id="password"
                 name="password"
                 autocomplete="current-password"
                 required
             >
 
-            <button type="submit">
-                Login
-            </button>
+            <button type="submit">Login</button>
 
         </form>
 
@@ -465,7 +381,5 @@ function ravi5_login_escape($value) {
         </div>
 
     </div>
-
 </body>
-
 </html>
