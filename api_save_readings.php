@@ -1,13 +1,13 @@
 <?php
 /*
 =========================================================
-RAVI4 PATIENT MONITORING SYSTEM
+RAVI3 PATIENT MONITORING SYSTEM
 File: api_save_readings.php
 
 PURPOSE:
 1. Receive readings from ESP32.
 2. Authenticate the ESP32 using API token.
-3. Identify the owner-selected patient for the exact device_id.
+3. Identify patient assignments using device_id.
 4. Check device status and access dates.
 5. Save monitoring readings.
 6. Save optional ECG samples.
@@ -73,7 +73,7 @@ if ($_SERVER["REQUEST_METHOD"] !== "POST") {
 // 4. VERIFY API TOKEN
 // -------------------------------------------------------
 
-// Configure API_TOKEN in the Ravi4 Render environment.
+// Configure API_TOKEN in the Ravi3 Render environment.
 //
 // ESP32 must send this token in the HTTP header:
 // X-API-TOKEN: your_secret_token
@@ -195,26 +195,6 @@ if (
 // 9. READ DEVICE MODE
 // -------------------------------------------------------
 
-//$mode = strtoupper(
-    //trim((string)($data["mode"] ?? "SIMULATION"))
-//);
-
-//if (!in_array($mode, ["SIMULATION", "REAL"], true)) {
-    $mode = "SIMULATION";
-//}
-
-// -------------------------------------------------------
-// 9. READ AND VALIDATE DEVICE MODE
-// -------------------------------------------------------
-
-// The ESP8266 must explicitly send:
-// "mode": "REAL"
-// or
-// "mode": "SIMULATION"
-//
-// Never silently convert a missing or invalid mode
-// into SIMULATION.
-
 if (!isset($data["mode"]) || !is_string($data["mode"])) {
 
     http_response_code(400);
@@ -239,126 +219,114 @@ if (!in_array($mode, ["REAL", "SIMULATION"], true)) {
 
 }
 
-
-
 // -------------------------------------------------------
-// 10. MATCH THIS CONTROLLER TO ITS OWNER-SELECTED PATIENT
+// 10. CHECK DEVICE ASSIGNMENTS
 // -------------------------------------------------------
 
-// IMPORTANT:
-// The ESP32 sends its own device_id in the JSON data.
-// We use that exact device_id to find ONE patient selected
-// by the owner in device_active_patients.
+// Find every enabled patient assignment for this device.
 //
-// We then verify that the same patient is still assigned
-// to the same device in patient_devices, is enabled, and
-// is within the assignment dates.
+// This supports a device shared by multiple patient
+// accounts, provided those accounts have the same
+// device_id in patient_devices.
 //
-// There is NO fallback to another patient and NO saving
-// to every patient assigned to the controller.
+// Expected columns:
+// patient_id, device_id, enabled, valid_from, valid_until.
 
-$activeSql = "
+$assignmentSql = "
     SELECT
-        ap.patient_id,
-        pd.start_date_time AS valid_from,
-        pd.end_date_time AS valid_until
-    FROM device_active_patients ap
-    INNER JOIN patient_devices pd
-        ON pd.device_id = ap.device_id
-       AND pd.patient_id = ap.patient_id
-    WHERE ap.device_id = ?
-      AND pd.enabled = 1
-    LIMIT 1
+        patient_id,
+        device_id,
+        enabled,
+        start_date_time AS valid_from,
+        end_date_time AS valid_until
+    FROM patient_devices
+    WHERE device_id = ?
+      AND enabled = 1
 ";
+$assignmentStmt = $db->prepare($assignmentSql);
 
-$activeStmt = $db->prepare($activeSql);
+if (!$assignmentStmt) {
 
-if (!$activeStmt) {
-
-    error_log("Ravi4 active-patient query preparation error: " . $db->error);
-
-    http_response_code(500);
-
-    ravi3_response(false, "Unable to verify the controller's active patient.");
-
-}
-
-$activeStmt->bind_param("s", $device_id);
-
-if (!$activeStmt->execute()) {
-
-    error_log("Ravi4 active-patient query execution error: " . $activeStmt->error);
-
-    $activeStmt->close();
+    error_log("Ravi3 assignment query error: " . $db->error);
 
     http_response_code(500);
 
-    ravi3_response(false, "Unable to verify the controller's active patient.");
+    ravi3_response(false, "Unable to check device assignment.");
 
 }
 
-$activeResult = $activeStmt->get_result();
-$activeRow = $activeResult->fetch_assoc();
-$activeStmt->close();
+$assignmentStmt->bind_param("s", $device_id);
 
-if (!$activeRow) {
+if (!$assignmentStmt->execute()) {
 
-    http_response_code(403);
+    error_log("Ravi3 assignment execution error: " . $assignmentStmt->error);
 
-    ravi3_response(
-        false,
-        "No owner-selected active patient is assigned to this controller, or its assignment is disabled. No data was saved.",
-        ["device_id" => $device_id]
-    );
+    $assignmentStmt->close();
+
+    http_response_code(500);
+
+    ravi3_response(false, "Unable to check device assignment.");
 
 }
 
-// Check assignment dates using India local time.
+$assignmentResult = $assignmentStmt->get_result();
+
+$patients = [];
+
 date_default_timezone_set("Asia/Kolkata");
 
-$now = new DateTime("now", new DateTimeZone("Asia/Kolkata"));
-$dateAllowed = true;
+$now = new DateTime(
+    "now",
+    new DateTimeZone("Asia/Kolkata")
+);
 
-if (!empty($activeRow["valid_from"])) {
+while ($assignment = $assignmentResult->fetch_assoc()) {
 
-    $validFrom = new DateTime(
-        $activeRow["valid_from"],
-        new DateTimeZone("Asia/Kolkata")
-    );
+    $dateAllowed = true;
 
-    if ($now < $validFrom) {
-        $dateAllowed = false;
+    if (!empty($assignment["valid_from"])) {
+
+        $validFrom = new DateTime(
+            $assignment["valid_from"],
+            new DateTimeZone("Asia/Kolkata")
+        );
+
+        if ($now < $validFrom) {
+            $dateAllowed = false;
+        }
+    }
+
+    if (!empty($assignment["valid_until"])) {
+
+        $validUntil = new DateTime(
+            $assignment["valid_until"],
+            new DateTimeZone("Asia/Kolkata")
+        );
+
+        if ($now > $validUntil) {
+            $dateAllowed = false;
+        }
+    }
+
+    if ($dateAllowed) {
+        $patients[] = $assignment["patient_id"];
     }
 }
 
-if (!empty($activeRow["valid_until"])) {
+$assignmentStmt->close();
 
-    $validUntil = new DateTime(
-        $activeRow["valid_until"],
-        new DateTimeZone("Asia/Kolkata")
-    );
+$patients = array_values(array_unique($patients));
 
-    if ($now > $validUntil) {
-        $dateAllowed = false;
-    }
-}
-
-if (!$dateAllowed) {
+if (count($patients) === 0) {
 
     http_response_code(403);
 
     ravi3_response(
         false,
-        "The owner-selected patient's assignment for this controller is not currently valid. No data was saved.",
-        ["device_id" => $device_id]
+        "No enabled patient assignment is valid for this device."
     );
 
 }
-
-// Keep the existing save loop below, but give it exactly
-// ONE patient: the patient selected for this device.
-$activePatientId = (string)$activeRow["patient_id"];
-$patients = [$activePatientId];
 
 
 // -------------------------------------------------------
@@ -567,7 +535,7 @@ try {
 
 
     // ---------------------------------------------------
-    // 17. SAVE DATA FOR THE ONE OWNER-SELECTED PATIENT
+    // 17. SAVE DATA FOR EACH PATIENT ASSIGNED TO DEVICE
     // ---------------------------------------------------
 
     foreach ($patients as $assignedPatientId) {
@@ -614,7 +582,7 @@ try {
 
 
         // ------------------------------------------------
-        // 18. CHECK ALERT THRESHOLDS FOR THE SELECTED PATIENT
+        // 18. CHECK ALERT THRESHOLDS
         // ------------------------------------------------
 
         foreach ($alertRules as $rule) {
@@ -762,7 +730,6 @@ try {
         "Readings saved successfully.",
         [
             "device_id" => $device_id,
-            "active_patient_id" => $activePatientId,
             "patient_count" => count($patients),
             "monitoring_saved" => $monitoringSaved,
             "ecg_saved" => $ecgSaved,
@@ -783,7 +750,7 @@ try {
     $db->rollback();
 
     error_log(
-        "Ravi4 API save error: " . $e->getMessage()
+        "Ravi3 API save error: " . $e->getMessage()
     );
 
     http_response_code(500);
